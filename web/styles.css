@@ -41,24 +41,35 @@ button {
 
 .shell {
   display: grid;
-  grid-template-columns: minmax(280px, 22vw) minmax(440px, 1fr) minmax(320px, 28vw);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
   min-height: 100vh;
 }
 
-.rail,
+.shell:has(.detail:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 34vw);
+}
+
+.library,
 .workspace,
 .detail {
   min-width: 0;
 }
 
-.rail {
+.workbench-head {
+  grid-column: 1 / -1;
   display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 22px;
-  border-right: 1px solid var(--line);
-  background: rgba(255, 253, 248, 0.78);
-  backdrop-filter: blur(12px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+  padding: 14px clamp(16px, 4vw, 56px);
+  background: var(--surface);
+}
+
+.view-nav {
+  display: flex;
+  gap: 6px;
 }
 
 .brand {
@@ -109,32 +120,81 @@ p {
   line-height: 1.5;
 }
 
-.upload-zone {
+.library {
+  width: 100%;
+  max-width: 1200px;
+  justify-self: center;
+  align-self: start;
+  padding: clamp(16px, 4vw, 56px);
+}
+
+.library h2 {
+  font-size: clamp(24px, 3.5vw, 42px);
+}
+
+.library-layout {
   display: grid;
-  gap: 9px;
+  grid-template-columns: minmax(0, 1fr) minmax(235px, 0.58fr);
+  grid-template-areas: "papers import";
+  align-items: start;
+  gap: 18px;
+}
+
+.library-papers,
+.library-import {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: clamp(14px, 2vw, 22px);
+  background: var(--surface);
+}
+
+.library-papers h3,
+.library-import h3 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+}
+
+.library-papers {
+  grid-area: papers;
+}
+
+.library-import {
+  grid-area: import;
 }
 
 .file-picker {
   display: block;
+  width: 100%;
+  min-width: 0;
   border: 1px dashed var(--line-strong);
-  padding: 14px;
-  background: rgba(255, 255, 255, 0.55);
-}
-
-.file-picker input {
-  display: none;
-}
-
-.file-picker span {
-  display: block;
-  color: var(--ink);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--paper);
   font-size: 14px;
-  font-weight: 700;
+}
+
+.file-picker::file-selector-button {
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 5px 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+
+.library-maintenance {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 4px;
 }
 
 .command,
 .ghost,
-.icon-btn,
 .tab {
   min-height: 38px;
   border: 1px solid var(--ink);
@@ -152,14 +212,17 @@ p {
 }
 
 .ghost:hover,
-.icon-btn:hover,
 .tab:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
+button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
 .job-status {
-  min-height: 38px;
   padding: 9px 10px;
   border-left: 3px solid var(--blue);
   background: rgba(36, 88, 166, 0.08);
@@ -176,17 +239,14 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.icon-btn {
-  width: 38px;
-  padding: 0;
+  flex-wrap: wrap;
 }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0 22px;
 }
 
 .stat {
@@ -207,37 +267,57 @@ p {
 
 .doc-list {
   display: grid;
-  gap: 8px;
-  overflow: auto;
-  padding-right: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.doc-list:empty,
+#libraryStatus:empty {
+  display: none;
 }
 
 .doc-item {
   display: grid;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 12px 8px;
+  color: var(--ink);
   text-align: left;
-  background: rgba(255, 253, 248, 0.82);
+  background: var(--surface);
 }
 
 .doc-item:hover,
-.doc-item.active {
-  border-color: var(--accent);
+.doc-item[aria-pressed="true"] {
+  background: var(--paper);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.doc-item span {
+.doc-item strong {
+  overflow-wrap: anywhere;
+}
+
+.doc-type,
+.doc-open {
   color: var(--muted);
   font-size: 12px;
-  word-break: break-word;
+}
+
+.doc-open {
+  color: var(--blue);
 }
 
 .workspace {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(140px, 1fr);
+  align-self: start;
+  width: 100%;
+  max-width: 1200px;
+  justify-self: center;
   gap: 18px;
   padding: 24px;
 }
@@ -298,7 +378,8 @@ textarea {
   min-height: 32px;
 }
 
-.tab.active {
+.tab.active,
+.view-nav .tab[aria-pressed="true"] {
   color: var(--surface);
   background: var(--ink);
 }
@@ -383,6 +464,10 @@ textarea {
   gap: 14px;
   padding: 22px;
   border-left: 1px solid var(--line);
+  align-self: start;
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
 }
 
 .detail-head {
@@ -395,6 +480,7 @@ textarea {
   align-content: start;
   gap: 12px;
   min-height: 0;
+  overflow-wrap: anywhere;
 }
 
 .evidence-block {
@@ -423,32 +509,59 @@ textarea {
   line-height: 1.6;
 }
 
-.hidden {
+.hidden,
+[hidden] {
   display: none;
 }
 
-@media (max-width: 1100px) {
-  .shell {
-    grid-template-columns: 280px minmax(0, 1fr);
-  }
-
-  .detail {
-    grid-column: 1 / -1;
-    border-left: 0;
-    border-top: 1px solid var(--line);
+@media (max-width: 1060px) {
+  .shell:has(.detail:not([hidden])) .library-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "import" "papers";
   }
 }
 
 @media (max-width: 760px) {
-  .shell {
+  .shell,
+  .shell:has(.detail:not([hidden])) {
     display: block;
   }
 
-  .rail,
+  .library-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "import" "papers";
+  }
+
+  .brand {
+    gap: 8px;
+  }
+
+  .brand-mark {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    font-size: 22px;
+  }
+
+  .brand h1 {
+    font-size: 16px;
+  }
+
+  .view-nav .tab {
+    padding: 0 9px;
+  }
+
+  .library,
   .workspace,
   .detail {
     border: 0;
     padding: 16px;
+  }
+
+  .detail {
+    position: static;
+    max-height: none;
+    border-top: 1px solid var(--line);
   }
 
   .panel-title,
@@ -458,8 +571,7 @@ textarea {
   }
 
   .limit-input,
-  .command,
-  .ghost {
+  .actions button {
     width: 100%;
   }
 }
