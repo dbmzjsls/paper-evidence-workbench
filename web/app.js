@@ -1,8 +1,19 @@
 const state = {
-  documents: [],
   activeDocumentId: null,
   activeTab: "screen",
-  pollTimer: null,
+  detailTrigger: null,
+  detailRequest: null,
+  libraryRequest: null,
+  job: null,
+};
+
+const documentPageSize = 100;
+const jobStatusLabels = {
+  queued: "Queued",
+  running: "Processing",
+  completed: "Completed",
+  partial: "Partially completed",
+  failed: "Failed",
 };
 
 const els = {
@@ -11,24 +22,41 @@ const els = {
   rebuildBtn: document.querySelector("#rebuildBtn"),
   refreshBtn: document.querySelector("#refreshBtn"),
   jobStatus: document.querySelector("#jobStatus"),
+  retryJobBtn: document.querySelector("#retryJobBtn"),
   stats: document.querySelector("#stats"),
+  libraryStatus: document.querySelector("#libraryStatus"),
   documentList: document.querySelector("#documentList"),
+  libraryView: document.querySelector("#libraryView"),
+  researchView: document.querySelector("#researchView"),
+  viewButtons: document.querySelectorAll("[data-view]"),
   topicInput: document.querySelector("#topicInput"),
   limitInput: document.querySelector("#limitInput"),
   screenBtn: document.querySelector("#screenBtn"),
   queryBtn: document.querySelector("#queryBtn"),
   screenResults: document.querySelector("#screenResults"),
   answerResults: document.querySelector("#answerResults"),
+  detailPanel: document.querySelector("#detailPanel"),
+  detailTitle: document.querySelector("#detailTitle"),
   detailHint: document.querySelector("#detailHint"),
   detailContent: document.querySelector("#detailContent"),
-  tabs: document.querySelectorAll(".tab"),
+  closeDetailBtn: document.querySelector("#closeDetailBtn"),
+  tabs: document.querySelectorAll(".tabs [data-tab]"),
 };
 
 async function api(path, options = {}) {
   const response = await fetch(path, options);
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(text || response.statusText);
+    let message = text;
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      try {
+        const { detail } = JSON.parse(text);
+        if (typeof detail === "string") message = detail;
+      } catch {
+        // Keep the original response text if the error body is malformed.
+      }
+    }
+    throw new Error(message || response.statusText || `HTTP ${response.status}`);
   }
   return response.json();
 }
@@ -58,48 +86,117 @@ function setBusy(button, busy, label) {
 }
 
 async function refreshAll() {
-  await Promise.all([loadStats(), loadDocuments()]);
+  state.libraryRequest?.abort();
+  const request = new AbortController();
+  state.libraryRequest = request;
+  setBusy(els.refreshBtn, true, "Refreshing…");
+  try {
+    const [stats, documents] = await Promise.all([
+      api("/stats", { signal: request.signal }),
+      loadDocuments(request.signal),
+    ]);
+    if (request.signal.aborted) return;
+    renderStats(stats);
+    renderDocuments(documents);
+    els.libraryStatus.textContent = documents.length ? "" : "No papers indexed yet. Choose files to start your library.";
+  } catch (error) {
+    if (!request.signal.aborted) els.libraryStatus.textContent = `Could not refresh the library. ${error.message}`;
+  } finally {
+    if (state.libraryRequest === request) {
+      state.libraryRequest = null;
+      setBusy(els.refreshBtn, false, "Refresh library");
+    }
+  }
 }
 
-async function loadStats() {
-  const stats = await api("/stats");
+function renderStats(stats) {
   els.stats.innerHTML = [
-    ["Papers", stats.document_count || 0],
+    ["Papers", stats.document_count],
     ["Chunks", stats.chunk_count || 0],
     ["Assets", stats.asset_count || 0],
     ["Index MB", stats.index_size_mb || 0],
   ]
-    .map(([label, value]) => `<div class="stat"><strong>${value}</strong><span>${label}</span></div>`)
+    .map(([label, value]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`)
     .join("");
 }
 
-async function loadDocuments() {
-  const data = await api("/documents?limit=500");
-  state.documents = data.documents || [];
-  if (!state.documents.length) {
-    els.documentList.innerHTML = `<p>No papers indexed yet.</p>`;
-    return;
+async function loadDocuments(signal) {
+  const documents = [];
+  let offset = 0;
+  for (;;) {
+    const page = await api(`/documents?limit=${documentPageSize}&offset=${offset}`, { signal });
+    documents.push(...page.documents);
+    if (page.count < documentPageSize) return documents;
+    offset += page.count;
   }
-  els.documentList.innerHTML = state.documents
+}
+
+function renderDocuments(documents) {
+  if (state.activeDocumentId && !documents.some((doc) => doc.document_id === state.activeDocumentId)) {
+    closeDetail();
+  }
+  els.documentList.innerHTML = documents
     .map(
       (doc) => `
-        <button class="doc-item ${doc.document_id === state.activeDocumentId ? "active" : ""}"
-          data-document-id="${doc.document_id}">
-          <h3>${escapeHtml(doc.title || doc.filename)}</h3>
-          <span>${escapeHtml(doc.filename)} · ${escapeHtml(doc.parser)}</span>
-        </button>
+        <li>
+          <button class="doc-item" type="button"
+            data-document-id="${escapeHtml(doc.document_id)}"
+            aria-pressed="${doc.document_id === state.activeDocumentId}">
+            <strong>${escapeHtml(doc.title || doc.filename)}</strong>
+            <span class="doc-type">${escapeHtml(doc.file_type.toUpperCase())}</span>
+            <span class="doc-open">Open</span>
+          </button>
+        </li>
       `,
     )
     .join("");
+}
+
+function selectDocument(documentId) {
+  state.activeDocumentId = documentId;
   els.documentList.querySelectorAll(".doc-item").forEach((button) => {
-    button.addEventListener("click", () => showDocument(button.dataset.documentId));
+    button.setAttribute("aria-pressed", button.dataset.documentId === documentId);
   });
 }
 
-async function showDocument(documentId) {
-  state.activeDocumentId = documentId;
-  await loadDocuments();
-  const detail = await api(`/documents/${documentId}`);
+function openDetail(trigger) {
+  state.detailRequest?.abort();
+  state.detailTrigger = trigger;
+  els.detailPanel.hidden = false;
+  els.detailTitle.focus();
+}
+
+function closeDetail(restoreFocus = false) {
+  state.detailRequest?.abort();
+  state.detailRequest = null;
+  selectDocument(null);
+  els.detailPanel.hidden = true;
+  if (restoreFocus) {
+    const trigger = state.detailTrigger;
+    const replacement = [...els.documentList.querySelectorAll(".doc-item")]
+      .find((button) => button.dataset.documentId === trigger?.dataset.documentId);
+    (trigger?.isConnected ? trigger : replacement || els.refreshBtn).focus();
+  }
+  state.detailTrigger = null;
+}
+
+async function showDocument(button) {
+  const { documentId } = button.dataset;
+  selectDocument(documentId);
+  els.detailHint.textContent = "Loading paper…";
+  els.detailContent.replaceChildren();
+  openDetail(button);
+  const request = new AbortController();
+  state.detailRequest = request;
+  try {
+    const detail = await api(`/documents/${encodeURIComponent(documentId)}`, { signal: request.signal });
+    if (!request.signal.aborted) renderDocument(detail);
+  } catch (error) {
+    if (!request.signal.aborted) els.detailHint.textContent = `Could not open the paper. ${error.message}`;
+  }
+}
+
+function renderDocument(detail) {
   const doc = detail.document;
   els.detailHint.textContent = doc.filename;
   const elements = (detail.elements || []).slice(0, 80);
@@ -130,51 +227,72 @@ async function showDocument(documentId) {
 async function upload() {
   const files = Array.from(els.fileInput.files || []);
   if (!files.length) {
-    els.jobStatus.textContent = "Choose files first.";
+    showJobStatus("Choose files first.");
     return;
   }
   const form = new FormData();
   files.forEach((file) => form.append("files", file));
-  setBusy(els.uploadBtn, true, "Uploading...");
+  await submitJob("/documents/upload", "Import", form);
+}
+
+function showJobStatus(message) {
+  els.jobStatus.hidden = false;
+  els.jobStatus.textContent = message;
+}
+
+function setIngestionBusy(busy) {
+  els.fileInput.disabled = busy;
+  els.uploadBtn.disabled = busy;
+  els.rebuildBtn.disabled = busy;
+}
+
+async function submitJob(path, name, body) {
+  setIngestionBusy(true);
+  showJobStatus(name === "Import" ? "Uploading files…" : "Submitting rebuild…");
   try {
-    const result = await api("/documents/upload", { method: "POST", body: form });
-    startPolling(result.job_id);
+    const result = await api(path, { method: "POST", body });
+    state.job = { id: result.job_id, name };
+    if (body) els.fileInput.value = "";
+    showJobStatus(`${name} ${result.job_id} · Queued`);
+    startPolling();
   } catch (error) {
-    els.jobStatus.textContent = error.message;
-  } finally {
-    setBusy(els.uploadBtn, false, "Start ingest");
+    showJobStatus(`${name} could not start. ${error.message}`);
+    setIngestionBusy(false);
   }
 }
 
-async function rebuild() {
-  setBusy(els.rebuildBtn, true, "Queued...");
-  try {
-    const result = await api("/documents/rebuild", { method: "POST" });
-    startPolling(result.job_id);
-  } catch (error) {
-    els.jobStatus.textContent = error.message;
-  } finally {
-    setBusy(els.rebuildBtn, false, "Rebuild data/");
-  }
-}
+function startPolling() {
+  const { id, name } = state.job;
+  const label = `${name} ${id}`;
+  let failures = 0;
+  els.retryJobBtn.hidden = true;
 
-function startPolling(jobId) {
-  clearInterval(state.pollTimer);
-  els.jobStatus.textContent = `Job ${jobId} queued`;
-  state.pollTimer = setInterval(async () => {
+  async function poll() {
     try {
-      const job = await api(`/jobs/${jobId}`);
-      const completed = (job.processed_files || 0) + (job.failed_files || 0);
-      const failed = job.failed_files ? `, ${job.failed_files} failed` : "";
-      els.jobStatus.textContent = `${job.status}: ${job.message || ""} (${completed}/${job.total_files}${failed})`;
+      const job = await api(`/jobs/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10000) });
+      failures = 0;
+      const files = job.total_files === 1 ? "file" : "files";
+      showJobStatus(
+        `${label} · ${jobStatusLabels[job.status] || job.status} · ${job.processed_files} processed, ${job.failed_files} failed · ${job.total_files} ${files}`,
+      );
       if (["completed", "failed", "partial"].includes(job.status)) {
-        clearInterval(state.pollTimer);
-        await refreshAll();
+        state.job = null;
+        setIngestionBusy(false);
+        refreshAll();
+        return;
       }
-    } catch (error) {
-      els.jobStatus.textContent = `Waiting for job ${jobId}`;
+    } catch {
+      failures += 1;
+      if (failures >= 3) {
+        showJobStatus(`${label} · Could not check job status. Retry to check this job again.`);
+        els.retryJobBtn.hidden = false;
+        return;
+      }
     }
-  }, 1600);
+    setTimeout(poll, 1600);
+  }
+
+  poll();
 }
 
 async function runScreen() {
@@ -296,12 +414,12 @@ function bindCitationButtons(root) {
   root.querySelectorAll(".cite-btn").forEach((button) => {
     button.addEventListener("click", () => {
       const citation = JSON.parse(button.dataset.citation);
-      showCitation(citation);
+      showCitation(citation, button);
     });
   });
 }
 
-function showCitation(citation) {
+function showCitation(citation, button) {
   const url = assetUrl(citation.asset_path);
   els.detailHint.textContent = `${citation.filename}${citation.page ? ` · page ${citation.page}` : ""}`;
   els.detailContent.innerHTML = `
@@ -316,6 +434,7 @@ function showCitation(citation) {
       ${url ? `<img class="asset-preview" src="${url}" alt="evidence asset" />` : ""}
     </section>
   `;
+  openDetail(button);
 }
 
 function showTab(tabName) {
@@ -326,12 +445,27 @@ function showTab(tabName) {
 }
 
 els.uploadBtn.addEventListener("click", upload);
-els.rebuildBtn.addEventListener("click", rebuild);
+els.rebuildBtn.addEventListener("click", () => submitJob("/documents/rebuild", "Rebuild"));
+els.retryJobBtn.addEventListener("click", () => {
+  showJobStatus(`${state.job.name} ${state.job.id} · Checking status…`);
+  startPolling();
+});
 els.refreshBtn.addEventListener("click", refreshAll);
+els.documentList.addEventListener("click", (event) => {
+  const button = event.target.closest(".doc-item");
+  if (button) showDocument(button);
+});
+els.closeDetailBtn.addEventListener("click", () => closeDetail(true));
+els.viewButtons.forEach((button) => button.addEventListener("click", () => {
+  if (button.getAttribute("aria-pressed") === "true") return;
+  const library = button.dataset.view === "library";
+  els.libraryView.hidden = !library;
+  els.researchView.hidden = library;
+  els.viewButtons.forEach((item) => item.setAttribute("aria-pressed", item === button));
+  closeDetail();
+}));
 els.screenBtn.addEventListener("click", runScreen);
 els.queryBtn.addEventListener("click", runQuery);
 els.tabs.forEach((tab) => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
 
-refreshAll().catch((error) => {
-  els.jobStatus.textContent = error.message;
-});
+refreshAll();

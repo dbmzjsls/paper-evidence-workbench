@@ -8,34 +8,47 @@
   </head>
   <body>
     <main class="shell">
-      <aside class="rail">
-        <section class="brand">
+      <header class="workbench-head">
+        <div class="brand">
           <div class="brand-mark">P</div>
-          <div>
-            <h1>Paper Evidence</h1>
-            <p>grounded screening</p>
-          </div>
-        </section>
+          <h1>Paper Evidence</h1>
+        </div>
+        <nav class="view-nav" aria-label="Workbench">
+          <button class="tab" type="button" data-view="library" aria-pressed="true">Library</button>
+          <button class="tab" type="button" data-view="research" aria-pressed="false">Research</button>
+        </nav>
+      </header>
 
-        <section class="upload-zone">
-          <label class="file-picker">
-            <input id="fileInput" type="file" multiple />
-            <span>Upload papers</span>
-          </label>
-          <button id="uploadBtn" class="command">Start ingest</button>
-          <button id="rebuildBtn" class="ghost">Rebuild data/</button>
-          <div id="jobStatus" class="job-status">No active job</div>
-        </section>
-
-        <section class="corpus-head">
-          <h2>Corpus</h2>
-          <button id="refreshBtn" class="icon-btn" title="Refresh corpus" aria-label="Refresh corpus">↻</button>
-        </section>
+      <section id="libraryView" class="library" aria-labelledby="libraryTitle">
+        <div class="corpus-head">
+          <h2 id="libraryTitle">Document library</h2>
+          <button id="refreshBtn" class="ghost" type="button">Refresh library</button>
+        </div>
         <div id="stats" class="stats-grid"></div>
-        <nav id="documentList" class="doc-list"></nav>
-      </aside>
+        <div class="library-layout">
+          <section class="library-import" aria-labelledby="importTitle">
+            <h3 id="importTitle">Import papers</h3>
+            <input id="fileInput" class="file-picker" type="file" multiple
+              accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.txt,.md,.markdown,.html,.htm,.csv"
+              aria-label="Choose files" aria-describedby="fileFormats" />
+            <p id="fileFormats">PDF, DOCX, PPTX, XLSX, TXT, Markdown, HTML, CSV, and images (PNG, JPEG, BMP, TIFF, WebP).</p>
+            <button id="uploadBtn" class="command" type="button">Upload and index</button>
+            <p id="jobStatus" class="job-status" role="status" hidden></p>
+            <button id="retryJobBtn" class="ghost" type="button" hidden>Retry status check</button>
+            <div class="library-maintenance">
+              <p>Replace the current library with files from the configured data folder.</p>
+              <button id="rebuildBtn" class="ghost" type="button">Rebuild library</button>
+            </div>
+          </section>
+          <section class="library-papers" aria-labelledby="papersTitle">
+            <h3 id="papersTitle">Indexed papers</h3>
+            <p id="libraryStatus" role="status">Loading library…</p>
+            <ul id="documentList" class="doc-list"></ul>
+          </section>
+        </div>
+      </section>
 
-      <section class="workspace">
+      <section id="researchView" class="workspace" hidden>
         <section class="query-panel">
           <div class="panel-title">
             <div>
@@ -61,9 +74,12 @@
         </section>
       </section>
 
-      <aside class="detail">
+      <aside id="detailPanel" class="detail" aria-labelledby="detailTitle" hidden>
         <section class="detail-head">
-          <h2>Evidence</h2>
+          <div class="corpus-head">
+            <h2 id="detailTitle" tabindex="-1">Evidence</h2>
+            <button id="closeDetailBtn" class="ghost" type="button">Close</button>
+          </div>
           <p id="detailHint">Select a paper or citation.</p>
         </section>
         <div id="detailContent" class="detail-content"></div>
