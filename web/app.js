@@ -1,6 +1,7 @@
 const state = {
   activeDocumentId: null,
   activeTab: "screen",
+  queryResult: null,
   detailTrigger: null,
   detailRequest: null,
   libraryRequest: null,
@@ -35,6 +36,9 @@ const els = {
   queryBtn: document.querySelector("#queryBtn"),
   screenResults: document.querySelector("#screenResults"),
   answerResults: document.querySelector("#answerResults"),
+  queryMode: document.querySelector("#queryMode"),
+  queryStatus: document.querySelector("#queryStatus"),
+  queryResult: document.querySelector("#queryResult"),
   detailPanel: document.querySelector("#detailPanel"),
   detailTitle: document.querySelector("#detailTitle"),
   detailHint: document.querySelector("#detailHint"),
@@ -173,6 +177,11 @@ function closeDetail(restoreFocus = false) {
   els.detailPanel.hidden = true;
   if (restoreFocus) {
     const trigger = state.detailTrigger;
+    if (els.queryResult.contains(trigger)) {
+      showTab("answer");
+      const hits = trigger.closest("details");
+      if (hits) hits.open = true;
+    }
     const replacement = [...els.documentList.querySelectorAll(".doc-item")]
       .find((button) => button.dataset.documentId === trigger?.dataset.documentId);
     (trigger?.isConnected ? trigger : replacement || els.refreshBtn).focus();
@@ -180,43 +189,60 @@ function closeDetail(restoreFocus = false) {
   state.detailTrigger = null;
 }
 
-async function showDocument(button) {
-  const { documentId } = button.dataset;
+async function showDocument(trigger, source) {
+  const documentId = source?.document_id ?? trigger.dataset.documentId;
   selectDocument(documentId);
-  els.detailHint.textContent = "Loading paper…";
-  els.detailContent.replaceChildren();
-  openDetail(button);
+  els.detailHint.textContent = source ? sourceLocation(source) || "Source excerpt" : "Loading paper…";
+  els.detailContent.innerHTML = source ? renderSourceExcerpt(source, "Opening source…") : "";
+  els.detailContent.scrollTop = 0;
+  openDetail(trigger);
   const request = new AbortController();
   state.detailRequest = request;
   try {
     const detail = await api(`/documents/${encodeURIComponent(documentId)}`, { signal: request.signal });
-    if (!request.signal.aborted) renderDocument(detail);
+    if (!request.signal.aborted) renderDocument(detail, source);
   } catch (error) {
-    if (!request.signal.aborted) els.detailHint.textContent = `Could not open the paper. ${error.message}`;
+    if (request.signal.aborted) return;
+    if (source) {
+      els.detailContent.querySelector("[role=status]").textContent = `Unable to open source. ${error.message}`;
+    } else {
+      els.detailHint.textContent = `Could not open the paper. ${error.message}`;
+    }
   }
 }
 
-function renderDocument(detail) {
+function renderDocument(detail, source) {
   const doc = detail.document;
-  els.detailHint.textContent = doc.filename;
-  const elements = (detail.elements || []).slice(0, 80);
+  els.detailHint.textContent = source ? sourceLocation({ ...source, filename: doc.filename }) : doc.filename;
+  const elements = detail.elements || [];
+  const chunk = source && detail.chunks?.find((chunk) => chunk.chunk_id === source.chunk_id);
+  const elementIds = new Set(source?.element_ids?.length ? source.element_ids : chunk?.element_ids);
+  let matches = elements.filter((element) => elementIds.has(element.element_id));
+  if (source?.page != null && !matches.length) {
+    matches = elements.filter((element) => element.page_idx === source.page - 1);
+  }
+  const highlighted = new Set(matches.map((element) => element.element_id));
+  const start = matches.length ? Math.max(0, elements.indexOf(matches[0]) - 2) : 0;
+  const end = matches.length ? elements.indexOf(matches.at(-1)) + 3 : 80;
   els.detailContent.innerHTML = `
+    ${source ? renderSourceExcerpt({ ...source, title: source.title || doc.title }) : ""}
     <section class="evidence-block">
       <h3>${escapeHtml(doc.title)}</h3>
       <p>${escapeHtml(doc.filename)} · ${escapeHtml(doc.file_type)} · ${escapeHtml(doc.parser)}</p>
       <p>${detail.stats.elements} elements · ${detail.stats.chunks} chunks · ${detail.stats.assets} assets</p>
+      ${source && !matches.length ? "<p>Source location is unavailable in the loaded text.</p>" : ""}
     </section>
-    ${elements
+    ${elements.slice(start, end)
       .map((element) => {
         const url = assetUrl(element.asset_path);
         return `
-          <section class="element-row">
+          <section class="element-row${highlighted.has(element.element_id) ? " source-element" : ""}">
             <div class="screen-meta">
               <span class="pill medium">${escapeHtml(element.type)}</span>
               <span>${element.page_idx == null ? "" : `page ${element.page_idx + 1}`}</span>
             </div>
             <p class="quote">${escapeHtml(element.text || element.caption || element.latex || element.html || "")}</p>
-            ${url ? `<img class="asset-preview" src="${url}" alt="extracted asset" />` : ""}
+            ${url ? `<img class="asset-preview" src="${escapeHtml(url)}" alt="extracted asset" />` : ""}
           </section>
         `;
       })
@@ -326,7 +352,7 @@ function renderExecutionStatus(result) {
     <section class="evidence-block">
       <div class="screen-meta">
         <span class="pill ${result.degraded ? "weak" : "strong"}">${result.degraded ? "Degraded" : "Normal"}</span>
-        <span>Requested: ${escapeHtml(result.retrieval_mode_requested)} · Used: ${escapeHtml(result.retrieval_mode_used)}</span>
+        <span>Requested: ${escapeHtml(result.retrieval_mode_requested)} · Actual path: ${escapeHtml(result.retrieval_mode_used)}</span>
       </div>
       ${result.degradation_reason.map((reason) => `<p>${escapeHtml(reason.message)}</p>`).join("")}
     </section>
@@ -376,42 +402,94 @@ function renderScreen(report) {
   bindCitationButtons(els.screenResults);
 }
 
+function renderCitationButton(citation, label) {
+  return `<button type="button" class="cite-btn" data-citation='${escapeHtml(JSON.stringify(citation))}'>${escapeHtml(label)}</button>`;
+}
+
 async function runQuery() {
+  if (els.queryBtn.disabled) return;
   const question = els.topicInput.value.trim();
-  if (!question) return;
-  setBusy(els.queryBtn, true, "Asking...");
   showTab("answer");
+  if (!question) {
+    els.queryStatus.classList.add("query-error");
+    els.queryStatus.textContent = "Enter a question.";
+    els.topicInput.focus();
+    return;
+  }
+  setBusy(els.queryBtn, true, "Asking...");
+  els.queryStatus.classList.remove("query-error");
+  els.queryStatus.textContent = "Searching corpus…";
   try {
-    const result = await api("/query", {
+    state.queryResult = await api("/query", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, mode: els.queryMode.value }),
     });
-    els.answerResults.innerHTML = `
-      ${renderExecutionStatus(result)}
-      <section class="answer-block">${escapeHtml(result.answer || "")}</section>
-      <section class="evidence-links">
-        ${(result.citations || [])
-          .map(
-            (citation) => `
-              <button class="cite-btn" data-citation='${escapeHtml(JSON.stringify(citation))}'>
-                ${escapeHtml(citation.citation_id)} · ${escapeHtml(citation.evidence_type)}
-              </button>
-            `,
-          )
-          .join("")}
-      </section>
-    `;
-    bindCitationButtons(els.answerResults);
+    if (els.queryResult.contains(state.detailTrigger)) closeDetail();
+    renderQueryResult(state.queryResult);
+    els.queryStatus.textContent = "";
   } catch (error) {
-    els.answerResults.innerHTML = `<section class="answer-block">${escapeHtml(error.message)}</section>`;
+    const previous = state.queryResult ? " Showing the last successful answer." : "";
+    els.queryStatus.classList.add("query-error");
+    els.queryStatus.textContent = `Query failed. ${error.message}${previous}`;
   } finally {
     setBusy(els.queryBtn, false, "Ask corpus");
   }
 }
 
+function renderQueryResult(result) {
+  const citations = result.citations || [];
+  const contexts = result.contexts || [];
+  const citationsById = new Map(citations.map((citation) => [`[${citation.citation_id}]`, citation]));
+  const answer = (result.answer || "").split(/(\[C\d+\])/g).map((part) => {
+    const citation = citationsById.get(part);
+    return citation ? renderCitationButton(citation, part) : escapeHtml(part);
+  }).join("");
+  const hits = contexts.map((chunk) => {
+    const citation = citations.find((citation) =>
+      citation.document_id === chunk.document_id && citation.chunk_id === chunk.chunk_id
+    );
+    return {
+      document_id: chunk.document_id,
+      chunk_id: chunk.chunk_id,
+      element_ids: chunk.element_ids,
+      title: citation?.title || chunk.metadata?.title,
+      filename: citation?.filename || chunk.metadata?.filename,
+      section: chunk.section,
+      page: chunk.page_start == null ? null : chunk.page_start + 1,
+      quote: chunk.text,
+      evidence_type: chunk.type,
+      asset_path: chunk.metadata?.asset_path || citation?.asset_path,
+    };
+  });
+  els.queryResult.innerHTML = `
+    <h3 class="answer-question">${escapeHtml(result.question)}</h3>
+    ${renderExecutionStatus(result)}
+    <section class="answer-block">${answer}</section>
+    ${hits.length ? `
+      <details class="evidence-block query-hits">
+        <summary>Retrieval hits (${hits.length})</summary>
+        <ol>
+          ${hits.map((hit, index) => `
+            <li>
+              <p>${escapeHtml(sourceLocation(hit) || hit.evidence_type)}</p>
+              <p class="quote">${escapeHtml(hit.quote)}</p>
+              <button type="button" class="cite-btn" data-query-hit="${index}"
+                aria-label="Open source for hit ${index + 1}">Open source</button>
+            </li>
+          `).join("")}
+        </ol>
+      </details>
+    ` : "<p>No retrieval hits.</p>"}
+  `;
+  bindCitationButtons(els.queryResult);
+  els.queryResult.querySelectorAll("[data-query-hit]").forEach((button) => {
+    button.addEventListener("click", () => showCitation(hits[Number(button.dataset.queryHit)], button));
+  });
+}
+
 function bindCitationButtons(root) {
-  root.querySelectorAll(".cite-btn").forEach((button) => {
+  root.querySelectorAll("[data-citation]").forEach((button) => {
     button.addEventListener("click", () => {
       const citation = JSON.parse(button.dataset.citation);
       showCitation(citation, button);
@@ -419,22 +497,37 @@ function bindCitationButtons(root) {
   });
 }
 
-function showCitation(citation, button) {
-  const url = assetUrl(citation.asset_path);
-  els.detailHint.textContent = `${citation.filename}${citation.page ? ` · page ${citation.page}` : ""}`;
-  els.detailContent.innerHTML = `
+function sourceLocation(source) {
+  return [source.filename, source.section, source.page == null ? "" : `page ${source.page}`]
+    .filter(Boolean).join(" · ");
+}
+
+function showCitation(citation, trigger) {
+  if (els.queryResult.contains(trigger)) {
+    showDocument(trigger, citation);
+    return;
+  }
+  selectDocument(null);
+  els.detailHint.textContent = sourceLocation(citation) || "Source excerpt";
+  els.detailContent.innerHTML = renderSourceExcerpt(citation);
+  els.detailContent.scrollTop = 0;
+  openDetail(trigger);
+}
+
+function renderSourceExcerpt(source, status) {
+  const url = assetUrl(source.asset_path);
+  return `
     <section class="evidence-block">
       <div class="screen-meta">
-        <span class="pill strong">${escapeHtml(citation.citation_id)}</span>
-        <span class="pill medium">${escapeHtml(citation.evidence_type)}</span>
+        ${source.citation_id ? `<span class="pill strong">${escapeHtml(source.citation_id)}</span>` : ""}
+        <span class="pill medium">${escapeHtml(source.evidence_type)}</span>
       </div>
-      <h3>${escapeHtml(citation.title)}</h3>
-      <p>${escapeHtml(citation.section || citation.filename || "")}</p>
-      <p class="quote">${escapeHtml(citation.quote)}</p>
-      ${url ? `<img class="asset-preview" src="${url}" alt="evidence asset" />` : ""}
+      <h3>${escapeHtml(source.title || "Source excerpt")}</h3>
+      <p class="quote">${escapeHtml(source.quote)}</p>
+      ${url ? `<img class="asset-preview" src="${escapeHtml(url)}" alt="evidence asset" />` : ""}
+      ${status ? `<p role="status">${escapeHtml(status)}</p>` : ""}
     </section>
   `;
-  openDetail(button);
 }
 
 function showTab(tabName) {

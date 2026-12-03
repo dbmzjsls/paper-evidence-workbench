@@ -57,7 +57,19 @@
             </div>
             <input id="limitInput" class="limit-input" type="number" min="1" max="50" value="10" />
           </div>
-          <textarea id="topicInput" placeholder="输入研究主题，例如：新能源汽车负面口碑如何影响消费者购买意愿"></textarea>
+          <textarea id="topicInput" aria-label="Research topic or question" placeholder="输入研究主题，例如：新能源汽车负面口碑如何影响消费者购买意愿"></textarea>
+          <details class="query-settings">
+            <summary>Retrieval settings</summary>
+            <label>
+              Retrieval mode for Ask corpus
+              <select id="queryMode">
+                <option value="ensemble">Hybrid</option>
+                <option value="vector">Vector</option>
+                <option value="rerank">Rerank</option>
+                <option value="multiquery">Multi-query</option>
+              </select>
+            </label>
+          </details>
           <div class="actions">
             <button id="screenBtn" class="command">Screen papers</button>
             <button id="queryBtn" class="ghost">Ask corpus</button>
@@ -70,7 +82,10 @@
             <button class="tab" data-tab="answer">Answer</button>
           </div>
           <div id="screenResults" class="result-list"></div>
-          <div id="answerResults" class="answer-view hidden"></div>
+          <div id="answerResults" class="answer-view hidden">
+            <p id="queryStatus" class="query-status" role="status"></p>
+            <div id="queryResult" class="query-result"></div>
+          </div>
         </section>
       </section>
 
