@@ -49,15 +49,32 @@
       </section>
 
       <section id="researchView" class="workspace" hidden>
-        <section class="query-panel">
+        <form id="screenForm" class="query-panel">
           <div class="panel-title">
             <div>
               <h2>Research topic screening</h2>
-              <p>Rank papers by topic fit, contribution, method, findings, and limitations.</p>
+              <p>Browse by relevance, then compare methods, findings, and limitations.</p>
             </div>
-            <input id="limitInput" class="limit-input" type="number" min="1" max="50" value="10" />
+            <label class="screen-field">
+              Max papers
+              <input id="limitInput" class="limit-input" type="number" min="1" max="50" value="10" required />
+            </label>
           </div>
-          <textarea id="topicInput" aria-label="Research topic or question" placeholder="输入研究主题，例如：新能源汽车负面口碑如何影响消费者购买意愿"></textarea>
+          <textarea id="topicInput" aria-label="Research topic or question" placeholder="输入研究主题，例如：新能源汽车负面口碑如何影响消费者购买意愿" required></textarea>
+          <details class="screen-filters">
+            <summary>Keyword filters</summary>
+            <p id="keywordHint">Separate keywords with commas.</p>
+            <div class="screen-keywords">
+              <label class="screen-field">
+                Include keywords
+                <input id="includeKeywords" type="text" aria-describedby="keywordHint" />
+              </label>
+              <label class="screen-field">
+                Exclude keywords
+                <input id="excludeKeywords" type="text" aria-describedby="keywordHint" />
+              </label>
+            </div>
+          </details>
           <details class="query-settings">
             <summary>Retrieval settings</summary>
             <label>
@@ -71,17 +88,25 @@
             </label>
           </details>
           <div class="actions">
-            <button id="screenBtn" class="command">Screen papers</button>
-            <button id="queryBtn" class="ghost">Ask corpus</button>
+            <button id="screenBtn" class="command" type="submit">Screen papers</button>
+            <button id="queryBtn" class="ghost" type="button">Ask corpus</button>
           </div>
-        </section>
+        </form>
 
         <section class="results-band">
           <div class="tabs">
             <button class="tab active" data-tab="screen">Screening</button>
             <button class="tab" data-tab="answer">Answer</button>
           </div>
-          <div id="screenResults" class="result-list"></div>
+          <div id="screenResults" class="result-list">
+            <p id="screenStatus" class="screen-status" role="status"></p>
+            <div id="screenSummary" class="screen-summary hidden"></div>
+            <div id="screenViews" class="screen-views hidden" role="group" aria-label="Screening view">
+              <button type="button" data-screen-view="list" aria-pressed="true">Ranked list</button>
+              <button type="button" data-screen-view="comparison" aria-pressed="false">Comparison table</button>
+            </div>
+            <div id="screenItems"></div>
+          </div>
           <div id="answerResults" class="answer-view hidden">
             <p id="queryStatus" class="query-status" role="status"></p>
             <div id="queryResult" class="query-result"></div>

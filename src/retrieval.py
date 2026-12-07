@@ -19,6 +19,47 @@ from src.models import (
 from src.storage import CorpusStorage
 
 
+_METHODS_DATA = re.compile(
+    r"^(?:研究方法|方法(?:与数据)?|数据来源|methods?(?: and data)?|data sources?)\s*[:：]\s*\w"
+    r"|(?:采用|运用|使用|利用|通过)[^，。；]{0,28}(?:问卷|调查|访谈|实验|回归|模型|抽样|分析法|检验)"
+    r"|(?:选取|抽取|纳入|收集|搜集|采集|爬取|抓取)[^，。；]{0,32}(?:样本|问卷|受访者|参与者|数据|微博|评论)"
+    r"|(?:样本|数据)(?:主要)?(?:来源于|来自|采自)"
+    r"|\b(?:we|this study) (?:used|surveyed|interviewed|recruited|sampled|collected|analy[sz]ed)\b"
+    r"|\b(?:data|participants|respondents) (?:were|was) (?:collected|obtained|recruited|sampled)\b"
+    r"|\b(?:the )?sample (?:consisted of|included)\b",
+    re.IGNORECASE,
+)
+_FINDING_CUE = (
+    r"(?:^(?:研究结果|结果|主要发现|发现|results|(?:main )?findings)\s*[:：]"
+    r"|(?:结果|分析|检验|实验|调查)(?:显示|表明|证实|揭示)|(?:本研究|研究|本文)发现"
+    r"|\b(?:results?|findings?|analys(?:is|es)) (?:shows?|showed|indicates?|indicated|"
+    r"suggests?|suggested|reveals?|revealed|demonstrates?|demonstrated)\b"
+    r"|\b(?:we|this study) (?:found|observed)\b)"
+)
+_MAIN_FINDINGS = re.compile(_FINDING_CUE + r"[\s，,:：]*\w", re.IGNORECASE)
+_LIMITATION_CUE = (
+    r"(?:(?:^(?:研究局限(?:性)?|局限(?:性)?|limitations?)\s*[:：]"
+    r"|(?:本研究|本文|本实验|本调查)(?:的)?(?:主要)?(?:局限(?:性)?|不足)(?:在于|是|[：:])"
+    r"|\b(?:a|one|another|the main) limitation (?:is|was)\b)[\s，,]*\w"
+    r"|(?:本研究|本文|本实验|本调查|样本范围|研究范围|数据来源|结论|结果)(?:仅限于|局限于|受限于|仅适用于)"
+    r"|(?:样本量|样本规模)(?:偏小|较小|有限|不足)"
+    r"|(?:外部效度|可推广性|普适性)(?:有限|受限)"
+    r"|\b(?:our|this|the) (?:study|analysis|sample|dataset|data)(?: was| were| is| are)? (?:limited to|limited by|restricted to)\b"
+    r"|\bsample size (?:was|is) (?:small|limited)\b"
+    r"|\b(?:results?|findings?) (?:may not generalize|cannot be generalized)\b)"
+)
+_LIMITATIONS = re.compile(_LIMITATION_CUE, re.IGNORECASE)
+_SCREENING_CLAUSE_BOUNDARY = re.compile(
+    r"(?<=[。！？])|(?<=[.!?])\s+|[；;]"
+    r"|[，,]\s*(?=(?:但|but\s+|and\s+)?\s*(?:the\s+)?(?:" + _FINDING_CUE + "|" + _LIMITATION_CUE + "))",
+    re.IGNORECASE,
+)
+_SCREENING_METADATA = re.compile(
+    r"^(?:#|\[(?:TABLE|FIGURE|FORMULA)\]|(?:关键词|中图分类号|文献标识码|key\s*words?|doi)\s*[:：])",
+    re.IGNORECASE,
+)
+
+
 @dataclass
 class RetrievalExecution:
     retrieval_mode_requested: str = "ensemble"
@@ -200,6 +241,13 @@ class ResearchRAG:
             citations = [self._citation(i, evidence.chunk) for i, evidence in enumerate(top, 1)]
             score = min(1.0, sum(e.score for e in top) / max(len(top), 1))
             combined = "\n".join(c.quote for c in citations)
+            clauses = [
+                clause.strip()
+                for line in combined.splitlines()
+                if not _SCREENING_METADATA.match(line.lstrip())
+                for clause in _SCREENING_CLAUSE_BOUNDARY.split(line)
+                if clause.strip()
+            ]
             items.append(
                 ScreeningItem(
                     document_id=document.document_id,
@@ -211,19 +259,9 @@ class ResearchRAG:
                         combined,
                         ["contribution", "贡献", "提出", "propose", "framework", "模型"],
                     ),
-                    methods_data=self._extract_sentence(
-                        combined,
-                        ["method", "方法", "data", "数据", "experiment", "实证", "模型"],
-                    ),
-                    main_findings=self._extract_sentence(
-                        combined,
-                        ["find", "结果", "发现", "表明", "show", "effect", "影响"],
-                    ),
-                    limitations=self._extract_sentence(
-                        combined,
-                        ["limit", "局限", "future", "不足", "挑战", "risk"],
-                        default="检索证据中未发现明确局限，需要精读原文确认。",
-                    ),
+                    methods_data=next((clause for clause in clauses if _METHODS_DATA.search(clause)), ""),
+                    main_findings=next((clause for clause in clauses if _MAIN_FINDINGS.search(clause)), ""),
+                    limitations=next((clause for clause in clauses if _LIMITATIONS.search(clause)), ""),
                     research_ideas=self._research_ideas(topic, document.title, combined),
                     citations=citations,
                 )
@@ -498,7 +536,7 @@ class ResearchRAG:
             return "可作为辅助阅读"
         return "相关性较弱，先暂缓"
 
-    def _extract_sentence(self, text: str, keywords: list[str], default: str = "") -> str:
+    def _extract_sentence(self, text: str, keywords: list[str]) -> str:
         sentences = re.split(r"(?<=[。！？.!?])\s+|\n+", text)
         lowered = [(sentence, sentence.lower()) for sentence in sentences if sentence.strip()]
         for sentence, low in lowered:
@@ -506,7 +544,7 @@ class ResearchRAG:
                 return sentence.strip()[:320]
         if lowered:
             return lowered[0][0].strip()[:320]
-        return default or "检索证据不足，需要补充阅读。"
+        return "检索证据不足，需要补充阅读。"
 
     def _research_ideas(self, topic: str, title: str, evidence: str) -> list[str]:
         short_topic = topic.strip()[:80]
