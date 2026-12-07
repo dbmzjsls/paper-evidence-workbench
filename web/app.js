@@ -1,6 +1,9 @@
 const state = {
   activeDocumentId: null,
   activeTab: "screen",
+  screenReport: null,
+  screenView: "list",
+  selectedScreenDocumentId: null,
   queryResult: null,
   detailTrigger: null,
   detailRequest: null,
@@ -30,11 +33,19 @@ const els = {
   libraryView: document.querySelector("#libraryView"),
   researchView: document.querySelector("#researchView"),
   viewButtons: document.querySelectorAll("[data-view]"),
+  screenForm: document.querySelector("#screenForm"),
   topicInput: document.querySelector("#topicInput"),
   limitInput: document.querySelector("#limitInput"),
+  includeKeywords: document.querySelector("#includeKeywords"),
+  excludeKeywords: document.querySelector("#excludeKeywords"),
   screenBtn: document.querySelector("#screenBtn"),
   queryBtn: document.querySelector("#queryBtn"),
   screenResults: document.querySelector("#screenResults"),
+  screenStatus: document.querySelector("#screenStatus"),
+  screenSummary: document.querySelector("#screenSummary"),
+  screenViews: document.querySelector("#screenViews"),
+  screenViewButtons: document.querySelectorAll("[data-screen-view]"),
+  screenItems: document.querySelector("#screenItems"),
   answerResults: document.querySelector("#answerResults"),
   queryMode: document.querySelector("#queryMode"),
   queryStatus: document.querySelector("#queryStatus"),
@@ -181,6 +192,8 @@ function closeDetail(restoreFocus = false) {
       showTab("answer");
       const hits = trigger.closest("details");
       if (hits) hits.open = true;
+    } else if (els.screenItems.contains(trigger)) {
+      showTab("screen");
     }
     const replacement = [...els.documentList.querySelectorAll(".doc-item")]
       .find((button) => button.dataset.documentId === trigger?.dataset.documentId);
@@ -321,23 +334,57 @@ function startPolling() {
   poll();
 }
 
-async function runScreen() {
+function parseKeywords(value) {
+  return value.split(/[,，、]/).map((keyword) => keyword.trim()).filter(Boolean);
+}
+
+async function runScreen(event) {
+  event.preventDefault();
+  if (els.screenBtn.disabled) return;
   const topic = els.topicInput.value.trim();
-  if (!topic) return;
-  setBusy(els.screenBtn, true, "Screening...");
   showTab("screen");
+  if (!topic) {
+    els.screenStatus.classList.add("screen-error");
+    els.screenStatus.textContent = "Enter a research topic.";
+    els.topicInput.focus();
+    return;
+  }
+  const conditions = {
+    topic,
+    limit: els.limitInput.valueAsNumber,
+    include_keywords: parseKeywords(els.includeKeywords.value),
+    exclude_keywords: parseKeywords(els.excludeKeywords.value),
+  };
+  setBusy(els.screenBtn, true, "Screening...");
+  els.screenStatus.classList.remove("screen-error");
+  els.screenStatus.textContent = "Screening papers…";
   try {
     const report = await api("/screen", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        topic,
-        limit: Number(els.limitInput.value || 10),
-      }),
+      body: JSON.stringify(conditions),
     });
-    renderScreen(report);
+    state.screenReport = report;
+    const selected = report.items.find((item) => item.document_id === state.selectedScreenDocumentId);
+    state.selectedScreenDocumentId = selected?.document_id ?? null;
+    const showingEvidence = !els.detailPanel.hidden && els.detailContent.querySelector("#screenEvidence");
+    els.screenSummary.innerHTML = `
+      <section class="screen-conditions">
+        <h3>${escapeHtml(conditions.topic)}</h3>
+        <p>${report.items.length} papers returned · Maximum ${conditions.limit}</p>
+        ${conditions.include_keywords.length ? `<p>Included keywords: ${escapeHtml(conditions.include_keywords.join(", "))}</p>` : ""}
+        ${conditions.exclude_keywords.length ? `<p>Excluded keywords: ${escapeHtml(conditions.exclude_keywords.join(", "))}</p>` : ""}
+      </section>
+      ${renderExecutionStatus(report)}
+    `;
+    els.screenSummary.classList.remove("hidden");
+    els.screenStatus.textContent = "";
+    renderScreen();
+    if (showingEvidence && selected) showScreenEvidence(selected);
   } catch (error) {
-    els.screenResults.innerHTML = `<section class="screen-item"><p>${escapeHtml(error.message)}</p></section>`;
+    const previous = state.screenReport ? " Showing the last successful report." : "";
+    els.screenStatus.classList.add("screen-error");
+    els.screenStatus.textContent = `Screening failed. ${error.message}${previous}`;
   } finally {
     setBusy(els.screenBtn, false, "Screen papers");
   }
@@ -359,47 +406,134 @@ function renderExecutionStatus(result) {
   `;
 }
 
-function renderScreen(report) {
-  const items = report.items || [];
-  const status = renderExecutionStatus(report);
+function renderScreen() {
+  const { items } = state.screenReport;
+  const detailPaperId = state.detailTrigger?.hasAttribute("data-screen-paper")
+    ? state.detailTrigger.dataset.documentId : null;
+  els.screenViews.classList.toggle("hidden", !items.length);
   if (!items.length) {
-    els.screenResults.innerHTML = `${status}<section class="screen-item"><p>No matching evidence found.</p></section>`;
+    if (detailPaperId) closeDetail();
+    els.screenItems.innerHTML = `<p class="screen-item">No matching evidence found.</p>`;
     return;
   }
-  els.screenResults.innerHTML = status + items
-    .map((item, index) => {
-      const strength = item.relevance_score >= 0.68 ? "strong" : item.relevance_score >= 0.38 ? "medium" : "weak";
-      return `
-        <article class="screen-item">
-          <div>
-            <h3>${index + 1}. ${escapeHtml(item.title)}</h3>
+  els.screenViewButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", button.dataset.screenView === state.screenView);
+  });
+  els.screenItems.innerHTML = state.screenView === "comparison"
+    ? renderComparison(items)
+    : `<ul class="screen-paper-list">
+        ${items.map((item) => `
+          <li class="screen-item">
+            <h3>${renderPaperButton(item)}</h3>
             <p>${escapeHtml(item.filename)}</p>
-          </div>
-          <div class="screen-meta">
-            <span class="pill ${strength}">${Math.round(item.relevance_score * 100)}%</span>
-            <span class="pill medium">${escapeHtml(item.decision)}</span>
-          </div>
-          <p><strong>Contribution:</strong> ${escapeHtml(item.core_contribution)}</p>
-          <p><strong>Methods/Data:</strong> ${escapeHtml(item.methods_data)}</p>
-          <p><strong>Findings:</strong> ${escapeHtml(item.main_findings)}</p>
-          <p><strong>Limitations:</strong> ${escapeHtml(item.limitations)}</p>
-          <p><strong>Ideas:</strong> ${escapeHtml((item.research_ideas || []).join(" "))}</p>
-          <div class="evidence-links">
-            ${(item.citations || [])
-              .map(
-                (citation) => `
-                  <button class="cite-btn" data-citation='${escapeHtml(JSON.stringify(citation))}'>
-                    ${escapeHtml(citation.citation_id)} · ${escapeHtml(citation.evidence_type)}
-                  </button>
-                `,
-              )
-              .join("")}
-          </div>
-        </article>
-      `;
-    })
-    .join("");
-  bindCitationButtons(els.screenResults);
+            <div class="screen-meta">
+              <span class="ranking-score">Ranking score <strong>${item.relevance_score}</strong></span>
+              <span class="pill medium">${escapeHtml(item.decision)}</span>
+            </div>
+            <p><strong>Contribution</strong> ${escapeHtml(item.core_contribution)}</p>
+          </li>
+        `).join("")}
+      </ul>`;
+  const paperButtons = [...els.screenItems.querySelectorAll("[data-screen-paper]")];
+  if (detailPaperId) {
+    const trigger = paperButtons.find((button) => button.dataset.documentId === detailPaperId);
+    if (trigger) state.detailTrigger = trigger;
+    else closeDetail();
+  }
+  paperButtons.forEach((button, index) => {
+    button.addEventListener("click", () => {
+      const item = items[index];
+      state.selectedScreenDocumentId = item.document_id;
+      updateScreenSelection();
+      selectDocument(null);
+      showScreenEvidence(item);
+      openDetail(button);
+    });
+  });
+  updateScreenSelection();
+}
+
+function renderPaperButton(item) {
+  return `<button type="button" class="screen-paper" data-screen-paper data-document-id="${escapeHtml(item.document_id)}">
+    ${escapeHtml(item.title)}
+  </button>`;
+}
+
+function updateScreenSelection() {
+  els.screenItems.querySelectorAll("[data-screen-paper]").forEach((button) => {
+    const selected = button.dataset.documentId === state.selectedScreenDocumentId;
+    button.setAttribute("aria-pressed", selected);
+    button.closest("li, tr").classList.toggle("selected", selected);
+  });
+}
+
+function renderComparison(items) {
+  return `
+    <div class="comparison-scroll" role="region" aria-label="Paper comparison" tabindex="0">
+      <table class="comparison-table">
+        <thead><tr>
+          <th scope="col">Paper</th>
+          <th scope="col">Methods and data</th>
+          <th scope="col">Findings</th>
+          <th scope="col">Limitations</th>
+        </tr></thead>
+        <tbody>
+          ${items.map((item) => `
+            <tr>
+              <th scope="row">${renderPaperButton(item)}</th>
+              <td>${renderComparisonText(item.methods_data, "No methods or data described in the retrieved evidence.")}</td>
+              <td>${renderComparisonText(item.main_findings, "No findings described in the retrieved evidence.")}</td>
+              <td>${renderComparisonText(item.limitations, "No limitations described in the retrieved evidence.")}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderComparisonText(value, placeholder) {
+  const content = (value || "").trim();
+  if (!content) return `<p class="comparison-missing">${placeholder}</p>`;
+  const characters = Array.from(content);
+  if (characters.length <= 90) return `<p>${escapeHtml(content)}</p>`;
+  const preview = characters.slice(0, 90).join("").trimEnd();
+  return `
+    <details class="comparison-text">
+      <summary>
+        <span class="comparison-preview">${escapeHtml(preview)}…</span>
+        <span class="comparison-more">Show more</span>
+        <span class="comparison-less">Show less</span>
+      </summary>
+      <p>${escapeHtml(content)}</p>
+    </details>
+  `;
+}
+
+function showScreenEvidence(item) {
+  els.detailHint.textContent = item.filename;
+  els.detailContent.innerHTML = `
+    <section id="screenEvidence" class="evidence-block">
+      <h3>${escapeHtml(item.title)}</h3>
+      <button type="button" class="ghost" id="openScreenPaper">Open paper</button>
+      <h3>Paper citations</h3>
+      ${item.citations?.length
+        ? `<div class="evidence-links">${item.citations.map((citation) => renderCitationButton(citation, `${citation.citation_id} · ${citation.evidence_type}`)).join("")}</div>`
+        : "<p>No citations in this report for this paper.</p>"}
+      ${item.research_ideas?.length ? `
+        <details>
+          <summary>Research ideas</summary>
+          ${item.research_ideas.map((idea) => `<p>${escapeHtml(idea)}</p>`).join("")}
+        </details>
+      ` : ""}
+    </section>
+  `;
+  els.detailContent.scrollTop = 0;
+  const evidence = els.detailContent.querySelector("#screenEvidence");
+  evidence.querySelector("#openScreenPaper").addEventListener("click", () => {
+    showDocument(state.detailTrigger);
+  });
+  bindCitationButtons(evidence, (citation) => showDocument(state.detailTrigger, citation));
 }
 
 function renderCitationButton(citation, label) {
@@ -488,11 +622,11 @@ function renderQueryResult(result) {
   });
 }
 
-function bindCitationButtons(root) {
+function bindCitationButtons(root, openCitation = showCitation) {
   root.querySelectorAll("[data-citation]").forEach((button) => {
     button.addEventListener("click", () => {
       const citation = JSON.parse(button.dataset.citation);
-      showCitation(citation, button);
+      openCitation(citation, button);
     });
   });
 }
@@ -557,7 +691,14 @@ els.viewButtons.forEach((button) => button.addEventListener("click", () => {
   els.viewButtons.forEach((item) => item.setAttribute("aria-pressed", item === button));
   closeDetail();
 }));
-els.screenBtn.addEventListener("click", runScreen);
+els.screenForm.addEventListener("submit", runScreen);
+els.screenViewButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    if (state.screenView === button.dataset.screenView) return;
+    state.screenView = button.dataset.screenView;
+    renderScreen();
+  });
+});
 els.queryBtn.addEventListener("click", runQuery);
 els.tabs.forEach((tab) => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
 
